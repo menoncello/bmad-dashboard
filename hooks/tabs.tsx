@@ -222,7 +222,8 @@ export function Sprint(c: Ctx, selected: number) {
   const epics = s.sprint.epics
   const ep = epics.find(e => e.num === selected) ?? currentEpic(s)
   const w = Math.max(6, Math.min(20, c.cols - 50))
-  const labelWidth = Math.max(4, ...epics.map(e => epicLabel(e.num).length))
+  // one more than the longest label, so "backlog" does not touch its bar
+  const labelWidth = Math.max(4, ...epics.map(e => epicLabel(e.num).length + 1))
   return (
     <Box flexDirection="column">
       <Text dimColor wrap="truncate-end">

@@ -75,9 +75,11 @@ function refresh($: $, options: Options, opts: { fresh?: boolean } = {}): Promis
   return run
 }
 
-// the timer and session start must not fail on a refresh that threw
-function kick($: $, options: Options, opts?: { fresh?: boolean }) {
-  refresh($, options, opts).catch(() => {})
+// The timer and session start. They must not fail on a refresh that threw, and they do not
+// queue behind one that is running: a read slower than the interval would never stop.
+function kick($: $, options: Options) {
+  if (inflight) return
+  refresh($, options).catch(() => {})
 }
 
 async function refreshOnce($: $, options: Options, fresh: boolean) {
@@ -147,8 +149,8 @@ function findArgv(dir: string): string[] {
 function scanProjects($: $, dirs: string[]): Promise<BmadScanResult> {
   if (scanning) return scanning
   const run = (async () => {
-    await update($, scan, () => ({ running: true }))
     try {
+      await update($, scan, () => ({ running: true }))
       const found = new Set<string>()
       for (const dir of dirs) {
         try {
