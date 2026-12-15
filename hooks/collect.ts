@@ -31,7 +31,7 @@ const KEEP_GENERATIONS = 6
 
 type Stamped = { used: number }
 const cache = new Map<string, Stamped & { mtimeMs: number; size: number; value: unknown }>()
-const runCache = new Map<string, Stamped & { key: string; run: BmadLoopRun }>() // finished bmad-loop runs
+const runCache = new Map<string, Stamped & { key: string; at: number; run: BmadLoopRun }>() // finished bmad-loop runs
 const ticketsCache = new Map<string, Stamped & { key: string; at: number; status: Obj }>() // tickets.py output per root
 const launchers = new Map<string, string[]>() // the launcher that worked for tickets.py, per root
 
@@ -274,7 +274,11 @@ export function parseDeferred(text: string): BmadDeferred[] {
   for (const b of blocks) {
     const head = /^(DW-\d+)\s*:?\s*(.*)$/m.exec(b.split('\n')[0])
     if (!head) continue
-    const field = (name: string) => new RegExp(`^\\s*[-*]?\\s*\\**${name}\\**\\s*:\\s*(.+)$`, 'mi').exec(b)?.[1].trim()
+    // "**Status:** open" leaves the closing ** in front of the value, "**Status**: **open**" wraps it
+    const field = (name: string) =>
+      new RegExp(`^\\s*[-*]?\\s*\\**${name}\\**\\s*:\\s*(.+)$`, 'mi')
+        .exec(b)?.[1]
+        .replace(/^[\s*]+|[\s*]+$/g, '') || undefined
     const status = field('status') ?? 'open'
     out.push({
       id: head[1],
@@ -344,18 +348,20 @@ async function statKey($: $, path: string): Promise<string> {
 
 async function collectRun($: $, dir: string, runId: string, weight: number): Promise<BmadLoopRun> {
   const st = obj((await cached($, `${dir}/state.json`, undefined, t => JSON.parse(t) as Json, 'json')) ?? {})
-  // a settled run is rebuilt only when state.json or the journal changed: no ps, no tail
+  // a settled run is rebuilt only when state.json, the journal or ATTENTION changed: no ps, no tail
   let key: string | undefined
   if (settled(st)) {
-    key = `${weight}|${await statKey($, `${dir}/state.json`)}|${await statKey($, `${dir}/journal.jsonl`)}`
+    key = `${weight}|${await statKey($, `${dir}/state.json`)}|${await statKey($, `${dir}/journal.jsonl`)}|${await statKey($, `${dir}/ATTENTION`)}`
     const hit = runCache.get(dir)
     if (hit && hit.key === key) {
       hit.used = generation
-      return hit.run
+      // the heartbeat keeps ageing while the rest of the run stands still
+      if (hit.run.heartbeatAgeS === undefined) return hit.run
+      return { ...hit.run, heartbeatAgeS: hit.run.heartbeatAgeS + Math.round((Date.now() - hit.at) / 1000) }
     }
   }
   const run = await readRun($, dir, runId, weight, st)
-  if (key) runCache.set(dir, { key, run, used: generation })
+  if (key) runCache.set(dir, { key, at: Date.now(), run, used: generation })
   return run
 }
 
@@ -884,8 +890,11 @@ async function collectAll($: $, root: string, opts: { runScripts: boolean; fresh
   const sprintPart = async () => {
     // epic and story titles
     const titles = { epics: new Map<number, string>(), stories: new Map<string, string>() }
-    for (const f of await walk($, paths.planning, 2, n => SKIP_DIRS.has(n))) {
-      if (!f.rel.endsWith('.md') || planningKind(f.rel) !== 'epics') continue
+    // Any file with the word epic in its path. The ones whose kind is epics go first; a
+    // sharded epic named after another kind too ("epic-2-ux-redesign.md") fills what is left.
+    const epicFiles = (await walk($, paths.planning, 2, n => SKIP_DIRS.has(n))).filter(f => f.rel.endsWith('.md') && wordsOf(f.rel).some(w => w === 'epic' || w === 'epics'))
+    const otherKind = (f: Walked) => Number(planningKind(f.rel) !== 'epics')
+    for (const f of epicFiles.sort((a, b) => otherKind(a) - otherKind(b))) {
       const t = await cached($, f.path, f.entry, parseEpicTitles)
       if (!t) continue
       for (const [k, v] of t.epics) if (!titles.epics.has(k)) titles.epics.set(k, v)

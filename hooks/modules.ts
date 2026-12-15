@@ -49,12 +49,20 @@ function json(text: string | undefined): Obj | undefined {
 }
 
 // Whole-word status test, so "incomplete" and "unresolved" stay open and
-// "not done" is not done. `words` are lower case.
+// "not done", "not yet done" and "partially done" are not done. `words` are lower case.
 const NEGATIONS = new Set(['not', 'no', 'non', 'un', 'never'])
+const PARTIAL = new Set(['partially', 'partly', 'mostly', 'almost', 'nearly', 'half'])
+// what may stand between a negation and the word: "not yet done", "not fully resolved"
+const FILLERS = new Set(['yet', 'fully', 'quite', 'really', 'entirely', 'completely', 'been'])
 
 export function statusIs(status: string | undefined, words: readonly string[]): boolean {
   const tokens = (status ?? '').toLowerCase().split(/[^a-z]+/).filter(Boolean)
-  return tokens.some((t, i) => words.includes(t) && !NEGATIONS.has(tokens[i - 1] ?? ''))
+  return tokens.some((t, i) => {
+    if (!words.includes(t)) return false
+    const prev = tokens[i - 1] ?? ''
+    if (NEGATIONS.has(prev) || PARTIAL.has(prev)) return false
+    return !(FILLERS.has(prev) && NEGATIONS.has(tokens[i - 2] ?? ''))
+  })
 }
 
 // "This status means the work is finished" (memlog and session files).

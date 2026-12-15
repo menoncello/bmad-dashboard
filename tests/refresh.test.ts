@@ -181,6 +181,34 @@ describe('timer', () => {
     await until(() => gitStatusOf(calls, ROOT) === 3, 'the third refresh')
   })
 
+  test('a tick that arrives while a refresh runs does not queue another', async ($, on) => {
+    let release!: () => void
+    let gate: Promise<void> | undefined = new Promise<void>(r => (release = r))
+    const calls: string[][] = []
+    fakeProject(on, FILES, ROOT, undefined, {
+      calls,
+      panes: () => ['bmad'],
+      run: async argv => {
+        if (gate && argv[0] === 'git' && argv[3] === 'status') await gate
+        return undefined
+      },
+    })
+    const clock = mock.clock(on, { now: 1_000_000 })
+    await $.session.start(START)
+    await until(() => gitStatusOf(calls, ROOT) === 1, 'the first refresh to start')
+    // two ticks while the first read is still held
+    await clock.advance(15_000)
+    await clock.advance(15_000)
+    await tick()
+    gate = undefined
+    release()
+    await tick(80)
+    expect(gitStatusOf(calls, ROOT)).toBe(1)
+    // the next tick finds nothing running and reads again
+    await clock.advance(15_000)
+    await until(() => gitStatusOf(calls, ROOT) === 2, 'the refresh of the next tick')
+  })
+
   test('with the status line off and the pane closed it does not refresh', { options: { statusLine: false } }, async ($, on) => {
     const calls: string[][] = []
     const clock = await started($, on, () => [], calls)

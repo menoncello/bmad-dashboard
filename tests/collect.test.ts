@@ -16,6 +16,11 @@ describe('status words', () => {
     expect(statusIs('un-resolved', ['resolved'])).toBe(false)
     expect(statusIs('not resolved yet', ['resolved'])).toBe(false)
   })
+
+  test('a word between the negation and the status, or a partial one, does not count either', () => {
+    for (const s of ['not yet resolved', 'not fully resolved', 'never really resolved', 'partially resolved', 'almost resolved']) expect([s, statusIs(s, ['resolved'])]).toEqual([s, false])
+    for (const s of ['fully resolved', 'resolved, not reopened', 'not reproducible; resolved']) expect([s, statusIs(s, ['resolved'])]).toEqual([s, true])
+  })
 })
 
 describe('parseDeferred', () => {
@@ -31,6 +36,19 @@ describe('parseDeferred', () => {
     expect(parseDeferred(block('not resolved'))[0]?.status).toBe('not-resolved')
     expect(parseDeferred(block('open'))[0]?.status).toBe('open')
     for (const s of ['unresolved', 'not done', 'not resolved', 'open', 'in-progress']) expect(parseDeferred(block(s))[0]?.status).not.toBe('done')
+  })
+
+  test('partially done and not yet done stay open', () => {
+    expect(parseDeferred(block('partially done'))[0]?.status).toBe('partially')
+    expect(parseDeferred(block('not yet done'))[0]?.status).toBe('not-yet')
+    expect(parseDeferred(block('mostly resolved, one case left'))[0]?.status).toBe('mostly')
+  })
+
+  test('bold field names keep their emphasis marks out of the value', () => {
+    const [inside] = parseDeferred('### DW-1: thing\n- **Severity:** High\n- **Status:** Open\n- **Origin:** 1-2\n')
+    expect(inside).toMatchObject({ severity: 'High', status: 'open', origin: '1-2' })
+    const [wrapped] = parseDeferred('### DW-2: thing\n- **Severity**: **High**\n- **Status:** Done\n')
+    expect(wrapped).toMatchObject({ severity: 'High', status: 'done' })
   })
 
   test('a block without status is open, and the fields are read', () => {
@@ -431,6 +449,33 @@ describe('bmad-loop run cache', () => {
     })
   }
 
+  test('a change to ATTENTION builds a settled run again', async ($, on) => {
+    const calls: string[][] = []
+    const files: Record<string, string> = { ...FILES, [`${RUN}/state.json`]: state({ crashed: true, crash_error: 'x' }) }
+    fakeProject(on, files, ROOT, undefined, { calls })
+    expect((await status($, 'loop')).runs[0].attention).toEqual([])
+    files[`${RUN}/ATTENTION`] = 'CRITICAL: engine crashed\n'
+    expect((await status($, 'loop')).runs[0].attention).toEqual(['CRITICAL: engine crashed'])
+    expect(count(calls, 'tail')).toBe(2)
+  })
+
+  test('the heartbeat of a cached run keeps ageing', async ($, on) => {
+    const calls: string[][] = []
+    const files: Record<string, string> = {
+      ...FILES,
+      [`${RUN}/state.json`]: state({ crashed: true, crash_error: 'x' }),
+      [`${RUN}/journal.jsonl`]: JSON.stringify({ ts: 1, kind: 'session-start', task_id: 't1', role: 'dev' }) + '\n',
+      [`${RUN}/tasks/t1/heartbeat.json`]: JSON.stringify({ ts: Math.round(Date.now() / 1000) - 10 }),
+    }
+    fakeProject(on, files, ROOT, undefined, { calls, run: argv => (argv[0] === 'tail' ? { exitCode: 0, stdout: files[argv[3]!] ?? '', stderr: '' } : undefined) })
+    const first = (await status($, 'loop')).runs[0].heartbeatAgeS
+    expect(first).toBeGreaterThanOrEqual(9)
+    await new Promise(r => setTimeout(r, 1600))
+    const second = (await status($, 'loop')).runs[0].heartbeatAgeS
+    expect(count(calls, 'tail')).toBe(1) // still the cached run
+    expect(second).toBeGreaterThan(first)
+  })
+
   test('a running run is read every time', async ($, on) => {
     const calls: string[][] = []
     fakeProject(on, FILES, ROOT, undefined, { calls })
@@ -481,5 +526,22 @@ describe('collect in parallel', () => {
     fakeProject(on, { [`${ROOT}/_bmad-output/planning-artifacts/a-epicenter.md`]: '## Epic 1: Wrong\n', ...FILES })
     const s = await status($, 'sprint')
     expect(s.sprint.epics[0].title).toBe('Foundation')
+  })
+
+  test('a sharded epic named after another kind still gives its titles, after the epics files', async ($, on) => {
+    const planning = `${ROOT}/_bmad-output/planning-artifacts`
+    fakeProject(on, {
+      // kind research and kind ux: read for titles all the same, but epics.md is read first
+      [`${planning}/epic-1-research-notes.md`]: '## Epic 1: Wrong\n',
+      [`${planning}/epics/epic-2-ux-redesign.md`]: '## Epic 2: UX redesign\n### Story 2.1: Tokens\n',
+      ...FILES,
+      [`${ROOT}/_bmad-output/implementation-artifacts/sprint-status.yaml`]: 'development_status:\n  epic-1: done\n  1-1-skeleton: done\n  epic-2: backlog\n  2-1-design-tokens: backlog\n',
+    })
+    const s = await status($, 'sprint')
+    expect(s.sprint.epics.map((e: any) => [e.num, e.title])).toEqual([
+      [1, 'Foundation'],
+      [2, 'UX redesign'],
+    ])
+    expect(s.sprint.epics[1].stories[0].title).toBe('Tokens')
   })
 })
